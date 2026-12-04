@@ -27,8 +27,16 @@ FONTS_DIR = BASE_DIR / "fonts"
 PDF_CACHE_DIR = Path(os.getenv("PDF_CACHE_DIR", "/tmp/cso_pdfs"))
 PDF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-FONT_REG = str(FONTS_DIR / "NotoLoopedThai-Regular.ttf")
-FONT_BOLD = str(FONTS_DIR / "NotoLoopedThai-Bold.ttf")
+FONT_TH_REG = str(FONTS_DIR / "NotoLoopedThai-Regular.ttf")
+FONT_TH_BOLD = str(FONTS_DIR / "NotoLoopedThai-Bold.ttf")
+FONT_EN_REG = str(FONTS_DIR / "NotoSans-Regular.ttf")
+FONT_EN_BOLD = str(FONTS_DIR / "NotoSans-Bold.ttf")
+
+THAI_COMBINING = set("\u0e31\u0e34\u0e35\u0e36\u0e37\u0e38\u0e39\u0e3a\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e")
+UPPER_VOWELS = set("\u0e31\u0e34\u0e35\u0e36\u0e37\u0e47\u0e4d")
+TONE_MARKS = set("\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4e")
+LOWER_VOWELS = set("\u0e38\u0e39\u0e3a")
+TALL_ASCENDERS = set("ปฝฟฬ")
 
 BKK_TZ = timezone(timedelta(hours=7))
 
@@ -231,15 +239,64 @@ def get_ags_cso_no(data: Dict[str, str]) -> str:
 
 
 # ==============================================================================
-# 2. Pillow A4 Form Renderer (Pure Black + Smart Auto-Centering)
+# 2. Pillow A4 Form Renderer (Dual-Font Thai + Latin/Digits, Pure Black)
 # ==============================================================================
-def get_font(size_px: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(FONT_BOLD if bold else FONT_REG, size_px)
+def get_font(size_px: int, bold: bool = False) -> Tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, int]:
+    f_th = ImageFont.truetype(FONT_TH_BOLD if bold else FONT_TH_REG, size_px, layout_engine=ImageFont.Layout.BASIC)
+    f_en = ImageFont.truetype(FONT_EN_BOLD if bold else FONT_EN_REG, size_px, layout_engine=ImageFont.Layout.BASIC)
+    return (f_th, f_en, size_px)
 
 
-def text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> float:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return bbox[2] - bbox[0]
+def text_width(draw: ImageDraw.ImageDraw, text: str, font_pair: Tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, int]) -> float:
+    f_th, f_en, _ = font_pair
+    total = 0.0
+    for run in re.findall(r"[\u0e00-\u0e7f]+|[^\u0e00-\u0e7f]+", text or ""):
+        if "\u0e00" <= run[0] <= "\u0e7f":
+            for ch in run:
+                if ch not in THAI_COMBINING:
+                    total += draw.textlength(ch, font=f_th)
+        else:
+            total += draw.textlength(run, font=f_en)
+    return total
+
+
+def draw_mixed(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    text: str,
+    font_pair: Tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, int],
+):
+    f_th, f_en, size = font_pair
+    cur_x = float(x)
+    for run in re.findall(r"[\u0e00-\u0e7f]+|[^\u0e00-\u0e7f]+", text or ""):
+        if not ("\u0e00" <= run[0] <= "\u0e7f"):
+            draw.text((cur_x, y), run, fill=(0, 0, 0), font=f_en)
+            cur_x += draw.textlength(run, font=f_en)
+        else:
+            i = 0
+            while i < len(run):
+                ch = run[i]
+                i += 1
+                marks = []
+                while i < len(run) and run[i] in THAI_COMBINING:
+                    marks.append(run[i])
+                    i += 1
+                draw.text((cur_x, y), ch, fill=(0, 0, 0), font=f_th)
+                base_w = draw.textlength(ch, font=f_th)
+                has_upper = any(m in UPPER_VOWELS for m in marks)
+                for m in marks:
+                    mb = draw.textbbox((0, 0), m, font=f_th)
+                    mark_vis_w = mb[2] - mb[0]
+                    if m in LOWER_VOWELS:
+                        mx = cur_x + base_w * 0.55 - mark_vis_w / 2 - mb[0]
+                        dy = 0
+                    else:
+                        shift_left = size * 0.14 if ch in TALL_ASCENDERS else 0
+                        mx = cur_x + base_w * 0.52 - mark_vis_w / 2 - mb[0] - shift_left
+                        dy = -round(size * 0.24) if (m in TONE_MARKS and has_upper) else 0
+                    draw.text((mx, y + dy), m, fill=(0, 0, 0), font=f_th)
+                cur_x += base_w
 
 
 def draw_smart_text(
@@ -250,32 +307,38 @@ def draw_smart_text(
     max_w: float,
     line_h: float,
     max_lines: int,
-    font: ImageFont.FreeTypeFont,
+    font_pair: Tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, int],
 ):
     raw = (text or "").strip()
     if not raw:
         return
-    # Auto-center short single-line text
-    if "\n" not in raw and text_width(draw, raw, font) <= max_w * 0.72:
-        w = text_width(draw, raw, font)
-        draw.text((x + (max_w - w) / 2, y), raw, fill=(0, 0, 0), font=font)
+    if "\n" not in raw and text_width(draw, raw, font_pair) <= max_w * 0.72:
+        w = text_width(draw, raw, font_pair)
+        draw_mixed(draw, x + (max_w - w) / 2, y, raw, font_pair)
         return
 
     line_idx = 0
     for para in raw.split("\n"):
         curr = ""
-        for ch in para:
-            test = curr + ch
-            if text_width(draw, test, font) > max_w and curr:
-                draw.text((x, y + line_idx * line_h), curr, fill=(0, 0, 0), font=font)
+        i = 0
+        while i < len(para):
+            ch = para[i]
+            i += 1
+            cluster = ch
+            while i < len(para) and para[i] in THAI_COMBINING:
+                cluster += para[i]
+                i += 1
+            test = curr + cluster
+            if text_width(draw, test, font_pair) > max_w and curr:
+                draw_mixed(draw, x, y + line_idx * line_h, curr, font_pair)
                 line_idx += 1
                 if line_idx >= max_lines:
                     return
-                curr = "" if ch == " " else ch
+                curr = "" if cluster == " " else cluster
             else:
                 curr = test
         if curr:
-            draw.text((x, y + line_idx * line_h), curr, fill=(0, 0, 0), font=font)
+            draw_mixed(draw, x, y + line_idx * line_h, curr, font_pair)
             line_idx += 1
             if line_idx >= max_lines:
                 return
@@ -296,11 +359,11 @@ def draw_digits(
     start_x = W * x_pct / 100.0
     cell_w = (W * w_pct / 100.0) / count
     y_pos = H * y_pct / 100.0
-    font = get_font(round(W * 0.0138), bold=True)
+    font_pair = get_font(round(W * 0.0138), bold=True)
     for i, ch in enumerate(padded):
         if ch.strip():
-            cw = text_width(draw, ch, font)
-            draw.text((start_x + cell_w * (i + 0.5) - cw / 2, y_pos), ch, fill=(0, 0, 0), font=font)
+            cw = text_width(draw, ch, font_pair)
+            draw_mixed(draw, start_x + cell_w * (i + 0.5) - cw / 2, y_pos, ch, font_pair)
 
 
 def draw_centered(
@@ -309,15 +372,15 @@ def draw_centered(
     x_pct: float,
     y_pct: float,
     w_pct: float,
-    font: ImageFont.FreeTypeFont,
+    font_pair: Tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, int],
     W: int,
     H: int,
 ):
     if not text:
         return
-    cw = text_width(draw, text, font)
+    cw = text_width(draw, text, font_pair)
     cx = W * (x_pct + w_pct / 2.0) / 100.0
-    draw.text((cx - cw / 2.0, H * y_pct / 100.0), text, fill=(0, 0, 0), font=font)
+    draw_mixed(draw, cx - cw / 2.0, H * y_pct / 100.0, text, font_pair)
 
 
 def draw_check(draw: ImageDraw.ImageDraw, x_pct: float, y_pct: float, w_pct: float, W: int, H: int):
