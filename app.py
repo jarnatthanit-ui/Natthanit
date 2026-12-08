@@ -104,6 +104,77 @@ def parse_time_parts(raw: str) -> Dict[str, str]:
     return {"hh": m.group(1).zfill(2), "mi": m.group(2).zfill(2)}
 
 
+THAI_PROVINCES = ['กรุงเทพมหานคร', 'กระบี่', 'กาญจนบุรี', 'กาฬสินธุ์', 'กำแพงเพชร', 'ขอนแก่น', 'จันทบุรี', 'ฉะเชิงเทรา', 'ชลบุรี', 'ชัยนาท', 'ชัยภูมิ', 'ชุมพร', 'เชียงราย', 'เชียงใหม่', 'ตรัง', 'ตราด', 'ตาก', 'นครนายก', 'นครปฐม', 'นครพนม', 'นครราชสีมา', 'นครศรีธรรมราช', 'นครสวรรค์', 'นนทบุรี', 'นราธิวาส', 'น่าน', 'บึงกาฬ', 'บุรีรัมย์', 'ปทุมธานี', 'ประจวบคีรีขันธ์', 'ปราจีนบุรี', 'ปัตตานี', 'พระนครศรีอยุธยา', 'อยุธยา', 'พะเยา', 'พังงา', 'พัทลุง', 'พิจิตร', 'พิษณุโลก', 'เพชรบุรี', 'เพชรบูรณ์', 'แพร่', 'ภูเก็ต', 'มหาสารคาม', 'มุกดาหาร', 'แม่ฮ่องสอน', 'ยโสธร', 'ยะลา', 'ร้อยเอ็ด', 'ระนอง', 'ระยอง', 'ราชบุรี', 'ลพบุรี', 'ลำปาง', 'ลำพูน', 'เลย', 'ศรีสะเกษ', 'สกลนคร', 'สงขลา', 'สตูล', 'สมุทรปราการ', 'สมุทรสงคราม', 'สมุทรสาคร', 'สระแก้ว', 'สระบุรี', 'สิงห์บุรี', 'สุโขทัย', 'สุพรรณบุรี', 'สุราษฎร์ธานี', 'สุรินทร์', 'หนองคาย', 'หนองบัวลำภู', 'อ่างทอง', 'อำนาจเจริญ', 'อุดรธานี', 'อุตรดิตถ์', 'อุทัยธานี', 'อุบลราชธานี']
+
+
+def extract_thai_province(text: str) -> str:
+    s = clean_val(text)
+    if not s:
+        return ""
+    if re.search(r"กรุงเทพมหานคร|กรุงเทพฯ|กรุงเทพ|กทม\.?", s):
+        return "กทม"
+    m = re.search(r"(?:จังหวัด|จ\.)\s*([ก-๙]+)", s)
+    if m:
+        val = m.group(1)
+        if val.startswith("กรุงเทพ"):
+            return "กทม"
+        return val
+    for prov in THAI_PROVINCES:
+        if prov in s:
+            return "กทม" if prov == "กรุงเทพมหานคร" else prov
+    return ""
+
+
+def extract_mission_model(raw: str) -> str:
+    s = clean_val(raw)
+    if not s:
+        return ""
+    tokens = [t for t in s.split() if not re.fullmatch(r"\(.*\)", t)]
+    # Check for number + generation pair like "440 G9" or "840 G11"
+    for i in range(len(tokens) - 1):
+        if re.fullmatch(r"\d(3, 4)", tokens[i]) and re.fullmatch(r"G\d+", tokens[i + 1], re.IGNORECASE):
+            return f"{tokens[i]} {tokens[i + 1]}"
+    # Otherwise pick the primary model code containing digits (e.g. E42540, E40040dn, M480f, HL-L2375DW)
+    for t in tokens[1:]:
+        if re.search(r"\d", t):
+            return t
+    for t in tokens:
+        if re.search(r"\d", t):
+            return t
+    return tokens[-1] if tokens else ""
+
+
+def first_contact_name(raw: str) -> str:
+    s = clean_val(raw)
+    if not s:
+        return ""
+    part = re.split(r"[/,;|]|\s+(?:หรือ|และ|&)\s+", s)[0].strip()
+    return part
+
+
+def first_phone_number(raw: str) -> str:
+    s = clean_val(raw)
+    if not s:
+        return ""
+    chunk = re.split(r"[/,;|]|\s+(?:หรือ|และ|&)\s+", s)[0].strip()
+    m = re.search(r"0\d(?:[\-]?\d){7,9}", chunk)
+    return m.group(0) if m else chunk.split()[0]
+
+
+def shorten_product_model(raw: str, brand_fallback: str = "") -> str:
+    s = clean_val(raw)
+    if not s or len(s) <= 20:
+        return s
+    tokens = s.split()
+    brand = tokens[0] if tokens else brand_fallback
+    # Collect tokens containing digits (actual model numbers like E40040, 440, G9, M480f, HL-L2375DW)
+    model_tokens = [t for t in tokens[1:] if re.search(r"\d", t) and not re.fullmatch(r"\(.*\)", t)]
+    if model_tokens:
+        short = f"{brand} {' '.join(model_tokens[:2])}"
+        return short[:24].strip()
+    return s[:22].strip()
+
+
 def parse_ticket(raw_text: str) -> Dict[str, str]:
     text = (raw_text or "").replace("\r\n", "\n").replace("\u00a0", " ")
     lines = text.split("\n")
@@ -128,12 +199,13 @@ def parse_ticket(raw_text: str) -> Dict[str, str]:
     project = grab(r"^[ \t]*Project[ \t]*[:：][ \t]*([^\n]*)$")
     site_name = grab(r"^[ \t]*Site[ \t]*Name[ \t]*[:：][ \t]*([^\n]*)$")
     site_address = grab(r"^[ \t]*Site[ \t]*Address[ \t]*[:：][ \t]*([^\n]*)$")
-    contact_person = grab(r"^[ \t]*Customer[ \t]*Name[ \t]*[:：][ \t]*([^\n]*)$")
-    tel = grab(r"^[ \t]*Customer[ \t]*Tel\.?[ \t]*[:：][ \t]*([^\n]*)$")
+    contact_person = first_contact_name(grab(r"^[ \t]*Customer[ \t]*Name[ \t]*[:：][ \t]*([^\n]*)$"))
+    tel = first_phone_number(grab(r"^[ \t]*Customer[ \t]*Tel\.?[ \t]*[:：][ \t]*([^\n]*)$"))
     product_desc = grab(r"^[ \t]*Product[ \t]*Description[ \t]*[:：][ \t]*([^\n]*)$")
     raw_prod_name = grab(r"^[ \t]*Product[ \t]*Name[ \t]*[:：][ \t]*([^\n]*)$")
-    product = product_desc or raw_prod_name
-    inferred_brand = raw_prod_name or (product.split()[0] if product else "")
+    product_full = product_desc or raw_prod_name
+    product = shorten_product_model(product_full, raw_prod_name)
+    inferred_brand = raw_prod_name or (product_full.split()[0] if product_full else "")
     serial = grab(r"^[ \t]*Serial(?:[ \t]*No\.?)?[ \t]*[:：][ \t]*([^\n]*)$")
     req_date = grab(r"^[ \t]*(?:Req(?:uest)?|Receive(?:d)?)\.?[ \t]*Date[ \t]*[:：=]?[ \t]*([^\n]+)$")
     req_time = grab(r"^[ \t]*(?:Req(?:uest)?|Receive(?:d)?)\.?[ \t]*Time[ \t]*[:：=]?[ \t]*([^\n]+)$")
@@ -142,33 +214,23 @@ def parse_ticket(raw_text: str) -> Dict[str, str]:
         if tm:
             req_time = tm.group(1)
     problem = grab(r"^[ \t]*Case[ \t]*Title[ \t]*[:：][ \t]*([^\n]*)$")
+    wo_m = re.search(r"(?:^|[^A-Za-z0-9])(51\d{6,10})(?:$|[^A-Za-z0-9])", text)
+    work_order_id = wo_m.group(1) if wo_m else ""
 
-    # Mission: split Product Description into สินค้า + รุ่น
-    p_words = product.split()
-    if len(p_words) >= 3:
-        mission_product = " ".join(p_words[:2])
-        mission_model = " ".join(p_words[2:])
-    elif len(p_words) == 2:
-        mission_product, mission_model = p_words[0], p_words[1]
-    else:
-        mission_product, mission_model = inferred_brand, product
+    # Mission: สินค้า = brand/series, รุ่น = model code only (e.g. E42540 or 440 G9)
+    p_words = product_full.split()
+    mission_product = " ".join(p_words[:2]) if len(p_words) >= 2 else inferred_brand
+    mission_model = extract_mission_model(product_full)
 
     # Mission room: Thai consonant ก-ฮ + dot + digits (e.g. ท.0019)
     rm = re.search(r"([ก-ฮ]\.\s*\d+(?:[/\-]\d+)?)", f"{site_address} {site_name}")
     mission_room = re.sub(r"\s+", "", rm.group(1)) if rm else ""
 
-    # GSB province
-    prov_text = f"{site_address} {site_name}"
-    pm = re.search(r"(?:จังหวัด|จ\.)\s*([ก-๙]+)", prov_text)
-    if pm:
-        gsb_province = pm.group(1)
-    elif re.search(r"กรุงเทพ|กทม", prov_text, re.IGNORECASE):
-        gsb_province = "กทม"
-    else:
-        gsb_province = ""
+    # Province (used for BOTH AGS Address and GSB จังหวัด)
+    gsb_province = extract_thai_province(f"{site_address} {site_name}")
 
     # AGS product type
-    dev_lower = f"{product} {problem}".lower()
+    dev_lower = f"{product_full} {problem}".lower()
     if re.search(r"printer|laserjet|inkjet|toner|deskjet|officejet|m\d{3}|e4\d{4}", dev_lower):
         ags_product_type = "Printer"
     else:
@@ -176,6 +238,7 @@ def parse_ticket(raw_text: str) -> Dict[str, str]:
 
     return {
         "caseId": case_id,
+        "workOrderId": work_order_id,
         "sub": sub,
         "customerId": customer_id,
         "project": project,
@@ -185,6 +248,7 @@ def parse_ticket(raw_text: str) -> Dict[str, str]:
         "tel": tel,
         "productName": inferred_brand,
         "product": product,
+        "productFull": product_full,
         "serial": serial,
         "reqDate": req_date,
         "reqTime": req_time,
@@ -199,7 +263,7 @@ def parse_ticket(raw_text: str) -> Dict[str, str]:
 
 def select_templates(data: Dict[str, str]) -> Tuple[List[str], str]:
     proj = (data.get("project") or "").lower()
-    dev = f"{data.get('productName', '')} {data.get('product', '')} {data.get('problem', '')}".lower()
+    dev = f"{data.get('productName', '')} {data.get('productFull', '')} {data.get('product', '')} {data.get('problem', '')}".lower()
 
     if "leeka" in proj:
         is_other = bool(re.search(r"fuji|xerox|brother|epson|canon|kyocera|ricoh|oki|lexmark|pantum|samsung", dev))
@@ -308,11 +372,13 @@ def draw_smart_text(
     line_h: float,
     max_lines: int,
     font_pair: Tuple[ImageFont.FreeTypeFont, ImageFont.FreeTypeFont, int],
+    force_center_single: bool = False,
 ):
     raw = (text or "").strip()
     if not raw:
         return
-    if "\n" not in raw and text_width(draw, raw, font_pair) <= max_w * 0.72:
+    ratio = 0.96 if force_center_single else 0.72
+    if "\n" not in raw and text_width(draw, raw, font_pair) <= max_w * ratio:
         w = text_width(draw, raw, font_pair)
         draw_mixed(draw, x + (max_w - w) / 2, y, raw, font_pair)
         return
@@ -399,7 +465,7 @@ def render_page(tpl: str, data: Dict[str, str]) -> Image.Image:
         "mission": TEMPLATES_DIR / "mission_bg.jpg",
         "gsb": TEMPLATES_DIR / "gsb_bg.jpg",
     }
-    W, H = 1654, 2339  # A4 @ 200 DPI
+    W, H = 2100, 2970  # A4 @ 254 DPI (Upscaled Crisp)
     img = Image.open(bg_map[tpl]).convert("RGB").resize((W, H), Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(img)
 
@@ -416,23 +482,25 @@ def render_page(tpl: str, data: Dict[str, str]) -> Image.Image:
     short_req = f"{rec_d['dd']}/{rec_d['mm']}/{rec_d['yy']}" if rec_d["dd"] else ""
 
     if tpl == "hp":
-        draw_smart_text(draw, data["project"], W * 0.024, H * 0.1005, W * 0.434, H * 0.013, 2, get_font(round(W * 0.0138)))
-        draw_smart_text(draw, data["contactPerson"], W * 0.142, H * 0.121, W * 0.315, H * 0.013, 1, get_font(round(W * 0.0138)))
-        draw_smart_text(draw, data["tel"], W * 0.068, H * 0.1415, W * 0.120, H * 0.013, 1, get_font(round(W * 0.0132)))
-        draw_smart_text(draw, data["siteName"], W * 0.024, H * 0.1825, W * 0.434, H * 0.0165, 3, get_font(round(W * 0.0132)))
-        draw_smart_text(draw, get_hp_case_id(data), W * 0.488, H * 0.1045, W * 0.222, H * 0.016, 1, get_font(round(W * 0.0158), True))
-        draw_smart_text(draw, data["customerId"], W * 0.488, H * 0.1555, W * 0.222, H * 0.016, 1, get_font(round(W * 0.0158), True))
-        draw_digits(draw, rec_d["dd"] + rec_d["mm"] + rec_d["yyyy"], 73.9, 15.95, 16.4, 1.4, 8, W, H)
-        draw_digits(draw, rec_t["hh"] + rec_t["mi"], 90.8, 15.95, 7.8, 1.4, 4, W, H)
-        draw_smart_text(draw, data["product"], W * 0.488, H * 0.2155, W * 0.208, H * 0.0135, 2, get_font(round(W * 0.0132)))
-        draw_smart_text(draw, data["serial"], W * 0.722, H * 0.2125, W * 0.258, H * 0.016, 1, get_font(round(W * 0.0152), True))
-        draw_smart_text(draw, data["problem"], W * 0.024, H * 0.2635, W * 0.952, H * 0.016, 2, get_font(round(W * 0.0145)))
+        draw_smart_text(draw, data["project"], W * 0.024, H * 0.0975, W * 0.434, H * 0.013, 2, get_font(round(W * 0.0138)))
+        draw_smart_text(draw, data["contactPerson"], W * 0.142, H * 0.1170, W * 0.315, H * 0.013, 1, get_font(round(W * 0.0138)))
+        draw_smart_text(draw, data["tel"], W * 0.068, H * 0.1360, W * 0.120, H * 0.013, 1, get_font(round(W * 0.0132)))
+        draw_smart_text(draw, data["siteName"], W * 0.024, H * 0.1945, W * 0.434, H * 0.0165, 3, get_font(round(W * 0.0132)))
+        draw_smart_text(draw, get_hp_case_id(data), W * 0.488, H * 0.0985, W * 0.222, H * 0.016, 1, get_font(round(W * 0.0158), True))
+        draw_smart_text(draw, data.get("workOrderId", ""), W * 0.735, H * 0.0985, W * 0.245, H * 0.016, 1, get_font(round(W * 0.0158), True))
+        draw_smart_text(draw, data["customerId"], W * 0.488, H * 0.1515, W * 0.222, H * 0.016, 1, get_font(round(W * 0.0158), True))
+        draw_digits(draw, rec_d["dd"] + rec_d["mm"] + rec_d["yyyy"], 73.5, 15.30, 16.4, 1.4, 8, W, H)
+        draw_digits(draw, rec_t["hh"] + rec_t["mi"], 90.4, 15.30, 7.8, 1.4, 4, W, H)
+        draw_smart_text(draw, data["product"], W * 0.488, H * 0.2100, W * 0.208, H * 0.0135, 2, get_font(round(W * 0.0132)))
+        draw_smart_text(draw, data["serial"], W * 0.722, H * 0.2080, W * 0.258, H * 0.016, 1, get_font(round(W * 0.0152), True))
+        draw_smart_text(draw, data["problem"], W * 0.024, H * 0.2540, W * 0.952, H * 0.016, 2, get_font(round(W * 0.0145)), force_center_single=True)
 
         svc_str = svc_d["dd"] + svc_d["mm"] + svc_d["yyyy"]
-        for x_pct in [2.3, 27.1, 51.8, 76.7]:
-            draw_digits(draw, svc_str, x_pct, 34.35, 14.5, 1.35, 8, W, H)
-        draw_digits(draw, svc_str, 20.0, 96.45, 15.2, 1.35, 8, W, H)
-        draw_digits(draw, svc_str, 69.9, 96.45, 15.2, 1.35, 8, W, H)
+        for x_pct, w_pct in [(2.3, 14.5), (27.1, 14.5), (51.8, 14.5), (75.9, 14.1)]:
+            draw_digits(draw, svc_str, x_pct, 33.55, w_pct, 1.35, 8, W, H)
+        svc_short6 = svc_d["dd"] + svc_d["mm"] + svc_d["yy"]
+        draw_digits(draw, svc_short6, 20.6, 94.70, 14.2, 1.35, 6, W, H)
+        draw_digits(draw, svc_short6, 69.7, 94.70, 14.2, 1.35, 6, W, H)
 
     elif tpl == "ags":
         draw_smart_text(draw, get_ags_cso_no(data), W * 0.732, H * 0.1365, W * 0.218, H * 0.016, 1, get_font(round(W * 0.0158), True))
@@ -446,36 +514,36 @@ def render_page(tpl: str, data: Dict[str, str]) -> Image.Image:
 
         draw_smart_text(draw, data["contactPerson"], W * 0.182, H * 0.212, W * 0.308, H * 0.014, 1, get_font(round(W * 0.0138)))
         draw_smart_text(draw, data["tel"], W * 0.093, H * 0.236, W * 0.128, H * 0.014, 1, get_font(round(W * 0.0132)))
-        draw_smart_text(draw, data["siteAddress"], W * 0.125, H * 0.2605, W * 0.365, H * 0.0115, 2, get_font(round(W * 0.0115)))
+        draw_smart_text(draw, data["gsbProvince"], W * 0.125, H * 0.2605, W * 0.365, H * 0.0138, 1, get_font(round(W * 0.0138)))
         draw_smart_text(draw, data["productName"], W * 0.620, H * 0.212, W * 0.320, H * 0.014, 1, get_font(round(W * 0.0138)))
         draw_smart_text(draw, data["product"], W * 0.660, H * 0.236, W * 0.280, H * 0.014, 1, get_font(round(W * 0.0132)))
         draw_smart_text(draw, data["serial"], W * 0.584, H * 0.2605, W * 0.356, H * 0.015, 1, get_font(round(W * 0.0145), True))
 
         dt_font = get_font(round(W * 0.0138), True)
-        draw_centered(draw, rec_d["dd"], 6.0, 31.8, 3.9, dt_font, W, H)
-        draw_centered(draw, rec_d["mm"], 10.5, 31.8, 3.7, dt_font, W, H)
-        draw_centered(draw, rec_d["yy"], 14.7, 31.8, 3.6, dt_font, W, H)
-        draw_centered(draw, rec_t["hh"], 19.6, 31.8, 3.2, dt_font, W, H)
-        draw_centered(draw, rec_t["mi"], 23.2, 31.8, 3.3, dt_font, W, H)
+        draw_centered(draw, rec_d["dd"], 6.0, 32.2, 3.9, dt_font, W, H)
+        draw_centered(draw, rec_d["mm"], 10.5, 32.2, 3.7, dt_font, W, H)
+        draw_centered(draw, rec_d["yy"], 14.7, 32.2, 3.6, dt_font, W, H)
+        draw_centered(draw, rec_t["hh"], 19.6, 32.2, 3.2, dt_font, W, H)
+        draw_centered(draw, rec_t["mi"], 23.2, 32.2, 3.3, dt_font, W, H)
 
-        draw_centered(draw, svc_d["dd"], 28.6, 31.8, 3.9, dt_font, W, H)
-        draw_centered(draw, svc_d["mm"], 33.1, 31.8, 3.7, dt_font, W, H)
-        draw_centered(draw, svc_d["yy"], 37.3, 31.8, 3.5, dt_font, W, H)
-        draw_centered(draw, svc_d["dd"], 51.6, 31.8, 3.9, dt_font, W, H)
-        draw_centered(draw, svc_d["mm"], 56.1, 31.8, 3.7, dt_font, W, H)
-        draw_centered(draw, svc_d["yy"], 60.3, 31.8, 3.6, dt_font, W, H)
+        draw_centered(draw, svc_d["dd"], 28.6, 32.2, 3.9, dt_font, W, H)
+        draw_centered(draw, svc_d["mm"], 33.1, 32.2, 3.7, dt_font, W, H)
+        draw_centered(draw, svc_d["yy"], 37.3, 32.2, 3.5, dt_font, W, H)
+        draw_centered(draw, svc_d["dd"], 51.6, 32.2, 3.9, dt_font, W, H)
+        draw_centered(draw, svc_d["mm"], 56.1, 32.2, 3.7, dt_font, W, H)
+        draw_centered(draw, svc_d["yy"], 60.3, 32.2, 3.6, dt_font, W, H)
 
-        draw_smart_text(draw, data["problem"], W * 0.058, H * 0.372, W * 0.880, H * 0.019, 2, get_font(round(W * 0.0145)))
-        draw_centered(draw, short_svc, 23.0, 86.2, 15.0, dt_font, W, H)
-        draw_centered(draw, short_svc, 67.0, 86.2, 15.0, dt_font, W, H)
+        draw_smart_text(draw, data["problem"], W * 0.058, H * 0.372, W * 0.880, H * 0.019, 2, get_font(round(W * 0.0145)), force_center_single=True)
+        draw_centered(draw, short_svc, 23.0, 86.85, 15.0, dt_font, W, H)
+        draw_centered(draw, short_svc, 67.0, 86.85, 15.0, dt_font, W, H)
 
     elif tpl == "mission":
         dt_font = get_font(round(W * 0.0138), True)
         draw_smart_text(draw, get_hp_case_id(data), W * 0.764, H * 0.0955, W * 0.156, H * 0.016, 1, get_font(round(W * 0.0152), True))
         draw_smart_text(draw, short_req, W * 0.764, H * 0.1165, W * 0.156, H * 0.016, 1, get_font(round(W * 0.0145), True))
         draw_smart_text(draw, data["project"], W * 0.202, H * 0.1685, W * 0.292, H * 0.014, 1, get_font(round(W * 0.0138)))
-        draw_smart_text(draw, data["siteName"], W * 0.202, H * 0.1895, W * 0.292, H * 0.020, 2, get_font(round(W * 0.0124)))
-        draw_smart_text(draw, data["missionRoom"], W * 0.202, H * 0.2305, W * 0.292, H * 0.015, 1, get_font(round(W * 0.0138)))
+        draw_smart_text(draw, data["siteName"], W * 0.202, H * 0.1850, W * 0.292, H * 0.020, 2, get_font(round(W * 0.0124)))
+        draw_smart_text(draw, data["missionRoom"], W * 0.202, H * 0.2260, W * 0.292, H * 0.015, 1, get_font(round(W * 0.0138)))
         draw_smart_text(draw, data["contactPerson"], W * 0.202, H * 0.2895, W * 0.292, H * 0.014, 1, get_font(round(W * 0.0138)))
         draw_smart_text(draw, data["tel"], W * 0.202, H * 0.3095, W * 0.292, H * 0.014, 1, get_font(round(W * 0.0138)))
 
@@ -500,38 +568,77 @@ def render_page(tpl: str, data: Dict[str, str]) -> Image.Image:
         draw_smart_text(draw, data["gsbProvince"], W * 0.125, H * 0.2385, W * 0.360, H * 0.015, 1, get_font(round(W * 0.0138)))
         draw_centered(draw, short_svc, 58.5, 23.85, 18.0, dt_font, W, H)
         draw_check(draw, 20.6, 32.8, 2.0, W, H)  # Corrective Maintenance
-        draw_smart_text(draw, data["problem"], W * 0.235, H * 0.3465, W * 0.700, H * 0.0200, 2, get_font(round(W * 0.0138)))
+        draw_smart_text(draw, data["problem"], W * 0.235, H * 0.3465, W * 0.700, H * 0.0200, 2, get_font(round(W * 0.0138)), force_center_single=True)
         draw_centered(draw, short_svc, 52.0, 69.0, 20.5, dt_font, W, H)
-        draw_centered(draw, short_svc, 17.0, 86.85, 22.0, dt_font, W, H)
-        draw_centered(draw, short_svc, 63.0, 86.85, 23.0, dt_font, W, H)
+        draw_centered(draw, short_svc, 17.0, 87.30, 22.0, dt_font, W, H)
+        draw_centered(draw, short_svc, 63.0, 87.30, 23.0, dt_font, W, H)
 
-    return img
+    # Apply 96.5% centered print-safe scale so printers at 100% default scale never clip or overflow
+    scale = 0.965
+    nw, nh = int(round(W * scale)), int(round(H * scale))
+    canvas_img = Image.new("RGB", (W, H), (255, 255, 255))
+    resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
+    canvas_img.paste(resized, ((W - nw) // 2, (H - nh) // 2))
+    return canvas_img
+
+
+def split_tickets(raw_text: str) -> List[str]:
+    text = (raw_text or "").replace("\r\n", "\n").replace("\u00a0", " ").strip()
+    if not text:
+        return []
+    parts = re.split(r"(?=^[ \t]*Project[ \t]*[:：])", text, flags=re.IGNORECASE | re.MULTILINE)
+    tickets = [p.strip() for p in parts if p.strip() and is_ticket_message(p)]
+    return tickets if tickets else [text]
 
 
 def build_pdf_for_ticket(raw_text: str) -> Tuple[Path, str, List[str], str, Dict[str, str]]:
-    data = parse_ticket(raw_text)
-    tpls, reason = select_templates(data)
-    pages = [render_page(t, data) for t in tpls]
+    ticket_blocks = split_tickets(raw_text)
+    all_pages = []
+    all_tpls = []
+    case_ids = []
+    first_data = {}
+    first_reason = ""
 
-    prefix = "+".join(
-        "HPI" if t == "hp" else ("AGS" if t == "ags" else ("MISSION" if t == "mission" else "GSB"))
-        for t in tpls
-    )
-    raw_id = get_hp_case_id(data) or data["customerId"] or "CSO"
-    safe_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", raw_id)
-    filename = f"{prefix}_{safe_id}.pdf"
+    for idx, block in enumerate(ticket_blocks):
+        data = parse_ticket(block)
+        tpls, reason = select_templates(data)
+        if idx == 0:
+            first_data = data
+            first_reason = reason
+        cid = get_hp_case_id(data) or data["customerId"] or f"Case{idx+1}"
+        case_ids.append(cid)
+        for t in tpls:
+            all_pages.append(render_page(t, data))
+            all_tpls.append(t)
+
+    if len(ticket_blocks) == 1:
+        prefix = "+".join(
+            "HPI" if t == "hp" else ("AGS" if t == "ags" else ("MISSION" if t == "mission" else "GSB"))
+            for t in all_tpls
+        )
+        safe_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", case_ids[0])
+        filename = f"{prefix}_{safe_id}.pdf"
+        summary_reason = first_reason
+    else:
+        filename = f"CSO_BATCH_{len(ticket_blocks)}cases_{len(all_pages)}pages.pdf"
+        summary_reason = f"รวม {len(ticket_blocks)} เคส ({', '.join(case_ids[:4])}{'...' if len(case_ids) > 4 else ''})"
+        first_data = dict(first_data)
+        first_data["project"] = f"รวม {len(ticket_blocks)} เคส ({len(all_pages)} ใบงาน)"
+        first_data["caseId"] = ", ".join(case_ids[:4]) + ("..." if len(case_ids) > 4 else "")
+        first_data["sub"] = ""
+
     token = uuid.uuid4().hex[:12]
     pdf_path = PDF_CACHE_DIR / f"{token}.pdf"
 
-    pages[0].save(
+    all_pages[0].save(
         pdf_path,
         "PDF",
-        resolution=200.0,
+        resolution=254.0,
         save_all=True,
-        append_images=pages[1:],
+        append_images=all_pages[1:],
     )
     cleanup_old_pdfs()
-    return pdf_path, filename, tpls, reason, data
+    return pdf_path, filename, all_tpls, summary_reason, first_data
 
 
 def cleanup_old_pdfs(max_age_seconds: int = 86400):
